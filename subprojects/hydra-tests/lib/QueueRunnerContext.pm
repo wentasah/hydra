@@ -4,6 +4,7 @@ use strict;
 package QueueRunnerContext;
 use IO::Socket::IP;
 use IPC::Run;
+use HydraTestPrograms;
 use LWP::UserAgent;
 use POSIX qw(dup2);
 use Hydra::Config;
@@ -76,7 +77,10 @@ sub start_queue_runner {
         my $db_url = $ctx->{central}{hydra_database_url};
         open(my $fh, '>', $config_file) or die "Cannot write $config_file: $!\n";
         print $fh "dbUrl = \"$db_url\"\n";
-        print $fh "hydraDataDir = \"$config_dir/data\"\n";
+        # The same directory Perl means by HYDRA_DATA, so that both halves of
+        # Hydra agree on where build logs are, as they do in a real
+        # deployment.
+        print $fh "hydraDataDir = \"$ctx->{central}{hydra_data}\"\n";
         print $fh "remoteStoreAddr = [\"$dest_store_uri\"]\n" if $dest_store_uri ne "";
         print $fh "useSubstitutes = true\n" if $use_substitutes eq "1";
         close($fh);
@@ -133,7 +137,7 @@ sub start_queue_runner {
         local $ENV{LISTEN_FDNAMES} = "rest:grpc";
         # Don't set LISTEN_PID — listenfd skips the PID check when it's unset.
         delete $ENV{LISTEN_PID};
-        $qr_harness = IPC::Run::start(
+        $qr_harness = withProgramEnv(\@args, sub { IPC::Run::start(
             \@args,
             \$qr_in, \$qr_out, \$qr_err,
             init => sub {
@@ -144,7 +148,7 @@ sub start_queue_runner {
                 POSIX::close($rest_fd) if $rest_fd != 3 && $rest_fd != 4;
                 POSIX::close($grpc_fd) if $grpc_fd != 3 && $grpc_fd != 4;
             },
-        );
+        ) });
     }
 
     # Close our copies of the sockets (child has its own).

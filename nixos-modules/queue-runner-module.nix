@@ -7,6 +7,9 @@
 let
   cfg = config.services.hydra-queue-runner-dev;
 
+  # What it runs, with the Nix this machine uses.
+  hydraPrograms = pkgs.callPackage ../packaging/programs.nix { nix = config.nix.package; };
+
   user = "hydra-queue-runner";
 
   format = pkgs.formats.toml { };
@@ -150,6 +153,15 @@ in
               '';
               type = lib.types.bool;
               default = false;
+            };
+            uploadLocalOutputs = lib.mkOption {
+              description = ''
+                Whether an output that the remote store lacks but the queue runner's local store holds
+                is uploaded from the local store instead of built. If disabled, it will force a rebuild
+                on the remote store instead of uploading from the local store.
+              '';
+              type = lib.types.bool;
+              default = true;
             };
             overflowStore = lib.mkOption {
               description = "Overflow S3 store. Steps referenced only by the listed jobsets are uploaded there instead of the default store.";
@@ -313,6 +325,9 @@ in
 
   config = lib.mkIf cfg.enable {
     systemd.services.hydra-queue-runner-dev = {
+      # Hydra names every program it runs by its own variable, never by
+      # `PATH`; see the `hydra-programs` crate.
+      enableDefaultPath = false;
       description = "Hydra Queue Runner main service";
 
       requires = [
@@ -339,6 +354,7 @@ in
         # otherwise
         HOME = "/run/hydra-queue-runner";
       }
+      // hydraPrograms.envFor { } hydraPrograms.programs.hydra-queue-runner
       // lib.optionalAttrs (cfg.awsCredentialsFile != null) {
         AWS_SHARED_CREDENTIALS_FILE = cfg.awsCredentialsFile;
       }

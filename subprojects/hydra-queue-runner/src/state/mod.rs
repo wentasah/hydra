@@ -114,6 +114,7 @@ impl db::RetryableError for StateError {
 pub use build::{Build, BuildOutput, BuildResultState, BuildTimings, Builds, RemoteBuild};
 use harmonia_store_derivation::derivation::Derivation;
 use harmonia_store_path::StorePath;
+use hydra_programs::Program as _;
 pub use jobset::{Jobset, JobsetID, Jobsets};
 pub use machine::{Machine, Message as MachineMessage, Pressure, Stats as MachineStats};
 pub use queue::{BuildQueueStats, Queues};
@@ -423,6 +424,9 @@ pub struct State {
     /// Cached from `nix_daemon_config.real_store_dir()`.
     /// `None` means the logical store dir is the filesystem path.
     pub real_store_dir: Option<std::path::PathBuf>,
+
+    /// `nix`, for copying outputs to the extra destinations.
+    nix: hydra_programs::NixPath,
 }
 
 impl State {
@@ -464,6 +468,7 @@ impl State {
     pub async fn new(mtls: MtlsConfig, config: App) -> Result<Arc<Self>, StateError> {
         let nix_config = daemon_client_utils::parse_nix_remote()
             .map_err(crate::config::ConfigError::ParseNixStore)?;
+        let nix = hydra_programs::NixPath::locate().map_err(crate::config::ConfigError::from)?;
         let store_dir = nix_config.store_dir.clone();
         let connector =
             daemon_client_utils::DaemonConnector::new(nix_config.socket.clone(), store_dir.clone());
@@ -543,6 +548,7 @@ impl State {
             upload_completion_rx: parking_lot::Mutex::new(Some(upload_completion_rx)),
             real_store_dir: nix_config.real_store_dir(),
             nix_daemon_config: nix_config,
+            nix,
             config,
         }))
     }
@@ -2032,7 +2038,7 @@ impl State {
                     .map(|p| self.connector.store_dir().display(p).to_string())
                     .collect();
                 for dest_uri in &nix_copy_uris {
-                    let output = tokio::process::Command::new("nix")
+                    let output = tokio::process::Command::new(&self.nix)
                         .arg("--extra-experimental-features")
                         .arg("nix-command")
                         .arg("copy")
@@ -3172,7 +3178,11 @@ impl State {
                         pending_copy = Some(present);
                     }
                     missing.clear();
-                } else if !missing.is_empty() && missing_local_outputs.is_empty() {
+                } else if uploads_local_outputs(
+                    !missing.is_empty(),
+                    !missing_local_outputs.is_empty(),
+                    self.config.upload_local_outputs(),
+                ) {
                     // We have all paths locally, so we can just upload them to the remote store.
                     let missing_paths: Vec<StorePath> =
                         missing.values().filter_map(Clone::clone).collect();
@@ -3709,9 +3719,29 @@ impl State {
     }
 }
 
+/// Whether outputs missing from the remote store are uploaded from the local store.
+const fn uploads_local_outputs(
+    missing_remotely: bool,
+    missing_locally: bool,
+    upload_local_outputs: bool,
+) -> bool {
+    missing_remotely && !missing_locally && upload_local_outputs
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_outputs_stand_in_for_remote_ones_only_when_allowed() {
+        // Missing from the remote store and all valid locally
+        assert!(uploads_local_outputs(true, false, true));
+        assert!(!uploads_local_outputs(true, false, false));
+        // An output missing locally too is built either way
+        assert!(!uploads_local_outputs(true, true, true));
+        // Nothing missing remotely: nothing to upload
+        assert!(!uploads_local_outputs(false, false, true));
+    }
 
     fn drv_path(name: &str) -> StorePath {
         StorePath::from_base_path(&format!("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-{name}.drv")).unwrap()
